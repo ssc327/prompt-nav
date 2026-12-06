@@ -24,7 +24,8 @@ Answer `y` to add the marketplace, then press Enter to install for your user. It
 
 | Where | Strip and list | Jumping |
 | --- | --- | --- |
-| Desktop app, VS Code, mobile | yes | yes |
+| Desktop app | side panel (no strip above the input) | no: the app does not let mods scroll the chat |
+| VS Code, mobile | yes | yes |
 | Terminal, fullscreen layout | yes | yes |
 | Terminal, plain scrollback | yes | no: the terminal app owns that scrollback |
 
