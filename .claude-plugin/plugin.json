@@ -1,6 +1,6 @@
 {
   "name": "prompt-nav",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Shows the prompt that started the session and your last prompt above the input and lets you jump between your own prompts",
   "types": "./types/index.d.ts",
   "author": {
