@@ -12,6 +12,12 @@ const cursor = atom({ plugin: 'prompt-nav', key: 'cursor' } as const, null)
 // The prompt that started the session. Kept apart from the list, which is capped.
 const original = atom({ plugin: 'prompt-nav', key: 'original' } as const, null)
 const isHidden = atom({ plugin: 'prompt-nav', key: 'isHidden' } as const, false)
+// Set when the surface refuses to scroll the transcript (e.g. it isn't scrollable
+// in this view). Prev/Next then just browse the prompts in the strip.
+// Desktop shows the list in the right-hand side panel instead of above the input.
+// Opened once per session so closing it stays closed.
+const paneShown = atom({ plugin: 'prompt-nav', key: 'paneShown' } as const, false)
+const noScroll = atom({ plugin: 'prompt-nav', key: 'noScroll' } as const, false)
 
 const PERSON = new Set(['composer', 'bridge', 'sdk'])
 
@@ -81,7 +87,7 @@ async function jump($: EngineInterface, index: number) {
     const before = drawn.length
     const moved = await $.ui.scroll({ to: { requestId: anchor }, block: 'end' })
     if (moved.deny !== undefined) {
-      $.ui.toast(`Couldn't scroll up: ${moved.deny}`)
+      await update($, noScroll, () => true)
       return
     }
     await $.clock.sleep(SETTLE_MS)
@@ -95,11 +101,13 @@ async function jump($: EngineInterface, index: number) {
 
   const id = rowIdFor(list, i)
   if (id === undefined) {
+    if (await read($, noScroll)) return
     $.ui.toast(`Couldn't reach prompt ${i + 1}: this view won't draw further up`)
     return
   }
   const moved = await $.ui.scroll({ to: { requestId: id }, block: 'start' })
-  if (moved.deny !== undefined) $.ui.toast(`Couldn't scroll there: ${moved.deny}`)
+  if (moved.deny !== undefined) await update($, noScroll, () => true)
+  else await update($, noScroll, () => false)
 }
 
 export const register: Register = on => {
@@ -131,6 +139,11 @@ export const register: Register = on => {
         await update($, original, first => first ?? norm(result.text))
         await update($, cursor, () => null)
         await update($, isHidden, () => false)
+        // Open the side panel once; closing it keeps it closed. (Drawing can't do this: it is read-only.)
+        if (!(await read($, paneShown))) {
+          await update($, paneShown, () => true)
+          await $.ui.open({ id: PANE, title: 'Your prompts' })
+        }
       }
     }
     return result
@@ -166,7 +179,10 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, prompts)
-    if (e.props.hasSurvey || list.length === 0 || (await read($, isHidden))) return next(e)
+    if (e.props.hasSurvey || list.length === 0) return next(e)
+    // No strip above the input on desktop: the side panel has it.
+    if (e.surface === 'desktop') return next(e)
+    if (await read($, isHidden)) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const n = list.length
@@ -176,9 +192,10 @@ export const register: Register = on => {
     const room = Math.max(20, (e.props.bodyColumns ?? 80) - 6)
     const canGoStart = norm(list[0] ?? '') === first
     const isLatest = at === n - 1
+    const viewOnly = await read($, noScroll)
 
     return (
-      <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
+      <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={2} paddingY={1} marginTop={1} gap={1}>
         {n > 1 && (
           <Box flexDirection="row">
             <Text bold inverse color="warning"> ◆ STARTED </Text>
@@ -189,15 +206,16 @@ export const register: Register = on => {
         )}
         <Box flexDirection="row">
           <Text bold inverse color="suggestion"> {isLatest ? '↳ LATEST' : '↳ PROMPT'} {at + 1}/{n} </Text>
-          <Text bold wrap="truncate-end"> {clip(list[at] ?? '', room)}</Text>
+          <Text bold wrap={viewOnly ? 'wrap' : 'truncate-end'}> {clip(list[at] ?? '', viewOnly ? room * 3 : room)}</Text>
         </Box>
+        {viewOnly && <Text dimColor>This view can't scroll to prompts, so Prev/Next just browse them here.</Text>}
         <Box flexDirection="row">
           <Button key="prev" label="▲ Prev" onPress={() => jump($, at - 1)} />
-          <Text> </Text>
+          <Text>  </Text>
           <Button key="next" label="▼ Next" onPress={() => jump($, at + 1)} />
-          <Text> </Text>
+          <Text>  </Text>
           <Button key="all" label="All" onPress={() => $.ui.open({ id: PANE, title: 'Your prompts' })} />
-          <Text> </Text>
+          <Text>  </Text>
           <Button key="hide" label="Hide" plain onPress={() => update($, isHidden, () => true)} />
         </Box>
       </Box>
@@ -208,14 +226,34 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const list = await read($, prompts)
     const at = await read($, cursor)
+    const first = (await read($, original)) ?? list[0] ?? ''
     const width = Math.max(20, (e.props.bodyColumns ?? 60) - 8)
+    const latest = list.length - 1
+    const current = at ?? latest
 
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" gap={1} paddingX={1} paddingY={1}>
         {list.length === 0 && <Text dimColor>No prompts yet.</Text>}
+        {list.length > 0 && (
+          <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column">
+              <Text bold color="warning">◆ STARTED</Text>
+              <Text wrap="wrap">{clip(first, width * 3)}</Text>
+            </Box>
+            <Box flexDirection="column">
+              <Text bold color="suggestion">{current === latest ? '↳ LATEST' : '↳ PROMPT'} {current + 1}/{list.length}</Text>
+              <Text wrap="wrap">{clip(list[current] ?? '', width * 3)}</Text>
+            </Box>
+            <Box flexDirection="row">
+              <Button key="prev" label="▲ Prev" onPress={() => jump($, current - 1)} />
+              <Text>  </Text>
+              <Button key="next" label="▼ Next" onPress={() => jump($, current + 1)} />
+            </Box>
+          </Box>
+        )}
         {list.map((text, i) => (
           <Button key={`p${i}`} plain onPress={() => jump($, i)}>
-            {at === i ? '▶ ' : '  '}
+            {current === i ? '▶ ' : '  '}
             <Text dimColor>{String(i + 1).padStart(2)}.</Text> {clip(text, width)}
           </Button>
         ))}
